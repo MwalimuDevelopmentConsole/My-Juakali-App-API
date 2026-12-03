@@ -1277,19 +1277,34 @@ const getArtisanListReport = async (req, res) => {
       }
     }
 
-    const sortOptions = {};
-    if (sortBy === "artisanName" || sortBy === "name") {
-      sortOptions.firstName = sortOrder === "asc" ? 1 : -1;
-      sortOptions.lastName = sortOrder === "asc" ? 1 : -1;
-    } else if (sortBy === "businessName") {
-      sortOptions["businessInfo.businessName"] = sortOrder === "asc" ? 1 : -1;
-    } else if (sortBy === "location") {
-      sortOptions["location.county"] = sortOrder === "asc" ? 1 : -1;
-    } else if (sortBy === "phone") {
-      sortOptions.phone = sortOrder === "asc" ? 1 : -1;
-    } else {
-      sortOptions[sortBy] = sortOrder === "asc" ? 1 : -1;
-    }
+    const dir = String(sortOrder).toLowerCase() === "asc" ? 1 : -1;
+    const SORT_MAP = {
+      artisanName: { firstName: dir, lastName: dir },
+      name: { firstName: dir, lastName: dir },
+      businessName: { "businessInfo.businessName": dir, firstName: 1 },
+      location: {
+        "location.county": dir,
+        "location.subcounty": dir,
+        "location.ward": dir,
+        "location.address": dir,
+      },
+      county: {
+        "location.county": dir,
+        "location.subcounty": dir,
+        "location.ward": dir,
+      },
+      subcounty: {
+        "location.subcounty": dir,
+        "location.county": dir,
+        "location.ward": dir,
+      },
+      status: { status: dir, createdAt: -1 },
+      phone: { phone: dir },
+      createdAt: { createdAt: dir },
+    };
+
+    const isAgentSort = sortBy === "onboardingAgent" || sortBy === "agentName";
+    const sortOptions = SORT_MAP[sortBy] || { createdAt: dir };
 
     const isAll = limit === "all" || limit === "0" || !limit || exportAll === "true";
     const pageNum = parseInt(page, 10) || 1;
@@ -1300,9 +1315,10 @@ const getArtisanListReport = async (req, res) => {
         "firstName lastName phone email businessInfo location status isActive createdAt verificationScore referredBy"
       )
       .populate("referredBy", "firstName lastName phone email")
+      .collation({ locale: "en", strength: 2 })
       .sort(sortOptions);
 
-    if (!isAll && limitNum) {
+    if (!isAll && limitNum && !isAgentSort) {
       artisanQuery = artisanQuery.skip((pageNum - 1) * limitNum).limit(limitNum);
     }
 
@@ -1363,12 +1379,27 @@ const getArtisanListReport = async (req, res) => {
       };
     });
 
+    // If sorting by populated onboardingAgent name, sort in-memory and paginate if requested
+    let finalArtisans = formattedArtisans;
+    if (isAgentSort) {
+      finalArtisans.sort((a, b) => {
+        const cmp = (a.onboardingAgent || "").localeCompare(b.onboardingAgent || "", undefined, {
+          sensitivity: "base",
+        });
+        return dir === 1 ? cmp : -cmp;
+      });
+      if (!isAll && limitNum) {
+        const startIdx = (pageNum - 1) * limitNum;
+        finalArtisans = finalArtisans.slice(startIdx, startIdx + limitNum);
+      }
+    }
+
     const totalPages = isAll ? 1 : Math.ceil(totalFiltered / (limitNum || 20)) || 1;
 
     res.status(200).json({
       success: true,
       data: {
-        artisans: formattedArtisans,
+        artisans: finalArtisans,
         pagination: {
           total: totalFiltered,
           page: isAll ? 1 : pageNum,
